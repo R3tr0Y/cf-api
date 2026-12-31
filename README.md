@@ -1,6 +1,6 @@
 # cf-api
 
-- `/api/ip` 查询访问者自己的 IP 信息，数据来自 Cloudflare。
+- `/ip`、`/ip/` 和 `/api/ip` 查询访问者自己的 IP 信息，数据来自 Cloudflare。
 - `/ip/<地址>` 查询指定的公网 IPv4 或 IPv6，数据来自 [IP.SB](https://ip.sb/api/)。
 
 示例

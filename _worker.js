@@ -12,6 +12,8 @@ export default {
 
     // 1. 路由分发
     switch (path) {
+      case '/ip':
+      case '/ip/':
       case '/api/ip':
         return await handleIP(request, env, context);
       
