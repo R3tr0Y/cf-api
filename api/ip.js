@@ -1,43 +1,101 @@
-export async function handleRequest(request, env, context) {
-  // 1. 获取客户端 IP
-  const clientIP = request.headers.get('cf-connecting-ip') || 
-                   request.headers.get('x-forwarded-for') || 
-                   '127.0.0.1';
-
-  // 2. 从 Cloudflare 的 request.cf 对象中获取丰富的地理与网络信息
-  // 注意：在本地 wrangler dev 测试时，cf 对象可能为空或不全，部署到线上后信息最完整
-  const cf = request.cf || {};
-
-  // 3. 拼接经纬度 (格式： "纬度,经度")
-  const latitude = cf.latitude || '';
-  const longitude = cf.longitude || '';
-  const loc = latitude && longitude ? `${latitude},${longitude}` : '';
-
-  // 4. 拼接 ASN 组织信息 (例如: "AS13335 Cloudflare, Inc.")
-  const asn = cf.asn ? `AS${cf.asn}` : '';
-  const asOrganization = cf.asOrganization || '';
-  const org = asn && asOrganization ? `${asn} ${asOrganization}` : asn || asOrganization;
-
-  // 5. 构造完全对齐目标的 JSON 结构
-  const data = {
-    ip: clientIP,
-    city: cf.city || '',
-    region: cf.region || '',           // 州/省份/区域 (例如: "California" 或 "Singapore")
-    country: cf.country || '',         // 二位国家代码 (例如: "US", "SG")
-    loc: loc,                          // 经纬度
-    org: org,                          // 自治系统号与组织名称
-    postal: cf.postalCode || '',       // 邮编
-    timezone: cf.timezone || '',       // 时区 (例如: "America/Los_Angeles")
-    timestamp: new Date().toISOString(), // 时间戳
-    readme: "https://dash.cloudflare.com/" // 替换为你自定义的说明链接
-  };
-
-  // 6. 返回 JSON 响应
+function jsonResponse(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data, null, 2), {
+    status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'no-store, no-cache, must-revalidate'
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
+      ...headers
     }
   });
+}
+
+function ipResponse(ip, fields, readme) {
+  const { latitude, longitude } = fields;
+  const loc = latitude != null && latitude !== '' && longitude != null && longitude !== ''
+    ? `${latitude},${longitude}`
+    : '';
+  const asn = fields.asn ? `AS${fields.asn}` : '';
+
+  return jsonResponse({
+    ip,
+    city: fields.city || '',
+    region: fields.region || '',
+    country: fields.country || '',
+    loc,
+    org: [asn, fields.asOrganization].filter(Boolean).join(' '),
+    postal: fields.postalCode || '',
+    timezone: fields.timezone || '',
+    timestamp: new Date().toISOString(),
+    readme
+  });
+}
+
+export async function handleRequest(request) {
+  const clientIP = request.headers.get('cf-connecting-ip') ||
+                   request.headers.get('x-forwarded-for') ||
+                   '127.0.0.1';
+
+  return ipResponse(clientIP, request.cf || {}, 'https://dash.cloudflare.com/');
+}
+
+function isIPAddress(ip) {
+  if (!ip || ip.length > 45 || /[^0-9a-f:.]/i.test(ip)) return false;
+
+  if (ip.includes(':')) {
+    // URL 解析器会校验括号内的 IPv6 字面量。
+    return URL.canParse(`http://[${ip}]/`);
+  }
+
+  const octets = ip.split('.');
+  return octets.length === 4 && octets.every(octet => /^(0|[1-9]\d{0,2})$/.test(octet) && Number(octet) <= 255);
+}
+
+export async function handleLookup(address) {
+  let ip;
+  try {
+    ip = decodeURIComponent(address);
+  } catch {
+    return jsonResponse({ error: 'Invalid IP address', status: 400 }, 400);
+  }
+  if (!isIPAddress(ip)) {
+    return jsonResponse({ error: 'Invalid IP address', status: 400 }, 400);
+  }
+
+  let upstream;
+  let result;
+  try {
+    upstream = await fetch(`https://api.ip.sb/geoip/${ip}`, {
+      headers: { 'User-Agent': 'r3tr0young-cf-api/1.0' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000)
+    });
+    result = await upstream.json().catch(() => null);
+  } catch {
+    return jsonResponse({ error: 'IP lookup service unavailable', status: 502 }, 502);
+  }
+
+  if (upstream.status === 429 || result?.error === 'rate_limit_exceeded') {
+    const retryAfter = upstream.headers.get('Retry-After');
+    return jsonResponse({ error: 'IP lookup rate limit exceeded', status: 429 }, 429,
+      retryAfter ? { 'Retry-After': retryAfter } : {});
+  }
+  if (upstream.status === 404 || (upstream.status === 400 && result?.code === 403)) {
+    return jsonResponse({ error: 'IP information not found', status: 404 }, 404);
+  }
+  if (!upstream.ok || typeof result?.ip !== 'string') {
+    return jsonResponse({ error: 'IP lookup service unavailable', status: 502 }, 502);
+  }
+
+  return ipResponse(ip, {
+    city: result.city,
+    region: result.region,
+    country: result.country_code,
+    latitude: result.latitude,
+    longitude: result.longitude,
+    asn: result.asn,
+    asOrganization: result.asn_organization || result.organization || result.isp,
+    postalCode: result.postal_code,
+    timezone: result.timezone
+  }, 'https://ip.sb/api/');
 }

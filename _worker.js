@@ -1,5 +1,5 @@
 // 导入现有的 API 模块
-import { handleRequest as handleIP } from './api/ip.js';
+import { handleLookup, handleRequest as handleIP } from './api/ip.js';
 // 以后有新接口，直接在这里 import，例如：
 // import { handleRequest as handleUser } from './api/user.js';
 
@@ -7,6 +7,8 @@ export default {
   async fetch(request, env, context) {
     const url = new URL(request.url);
     const path = url.pathname;
+    const lookup = path.match(/^\/ip\/([^/]+)\/?$/);
+    if (lookup) return handleLookup(lookup[1]);
 
     // 1. 路由分发
     switch (path) {
