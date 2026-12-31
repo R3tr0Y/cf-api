@@ -67,7 +67,7 @@ export async function handleLookup(address) {
   try {
     upstream = await fetch(`https://api.ip.sb/geoip/${ip}`, {
       headers: { 'User-Agent': 'r3tr0young-cf-api/1.0' },
-      redirect: 'error',
+      redirect: 'manual',
       signal: AbortSignal.timeout(5000)
     });
     result = await upstream.json().catch(() => null);
